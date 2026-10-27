@@ -1,6 +1,6 @@
 [package]
 name = "lsl"
-version = "0.1.1"
+version = "0.1.3"
 authors = ["Intheon <contact@intheon.io>", "Christian Kothe <christian.kothe@intheon.io>"]
 edition = "2018"
 description = "Lab streaming layer (liblsl) bindings for rust."
