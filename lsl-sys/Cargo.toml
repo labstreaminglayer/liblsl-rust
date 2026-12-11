@@ -1,8 +1,9 @@
 [package]
 name = "lsl-sys"
-version = "0.1.1"
+version = "0.1.3"
 authors = ["Intheon <contact@intheon.io>", "Christian Kothe <christian.kothe@intheon.io>"]
 edition = "2018"
+rust-version = "1.82"
 description = "Low-level bindings to the system liblsl library (lab streaming layer)."
 repository = "https://github.com/labstreaminglayer/liblsl-rust"
 license = "MIT"

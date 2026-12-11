@@ -1,8 +1,9 @@
 [package]
 name = "lsl"
-version = "0.1.1"
+version = "0.1.3"
 authors = ["Intheon <contact@intheon.io>", "Christian Kothe <christian.kothe@intheon.io>"]
 edition = "2018"
+rust-version = "1.82"
 description = "Lab streaming layer (liblsl) bindings for rust."
 repository = "https://github.com/labstreaminglayer/liblsl-rust"
 license = "MIT"
@@ -13,7 +14,7 @@ categories = ["api-bindings", "network-programming"]
 members = ["lsl-sys"]
 
 [dependencies]
-lsl-sys = { version = "0.1.1", path = "lsl-sys" }
+lsl-sys = { version = "0.1.3", path = "lsl-sys" }
 
 [dev-dependencies]
 rand = "~0.7"
