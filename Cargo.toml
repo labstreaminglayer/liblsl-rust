@@ -3,6 +3,7 @@ name = "lsl"
 version = "0.1.2"
 authors = ["Intheon <contact@intheon.io>", "Christian Kothe <christian.kothe@intheon.io>"]
 edition = "2018"
+rust-version = "1.82"
 description = "Lab streaming layer (liblsl) bindings for rust."
 repository = "https://github.com/labstreaminglayer/liblsl-rust"
 license = "MIT"
