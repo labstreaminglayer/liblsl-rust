@@ -28,12 +28,13 @@ github repository).
 
 Operations that allocate OS resources (e.g., memory, sockets, etc) such as the `new()` functions of
 the main objects (`StreamInfo`, `StreamOutlet`, `StreamInlet`, `ContinuousResolver`) may return
-`Error::ResourceCreation` variants.
+`ErrorKind::ResourceCreation` variants.
 */
 
 use lsl_sys::*;
 use std::convert::{From, TryFrom};
 use std::ffi;
+use std::ffi::c_char;
 use std::fmt;
 use std::rc;
 use std::vec;
@@ -58,9 +59,9 @@ operating systems (e.g., 32-bit UNIX).
 */
 pub const FOREVER: f64 = 32000000.0;
 
-/// Error type for all errors that can be returned by this library.
-#[derive(PartialEq, Eq, Copy, Clone, Debug)]
-pub enum Error {
+/// Kind of error that can be returned by this library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
     /// A bad argument was passed into a library function (e.g., negative number, string containing
     /// embedded zero bytes (which C libraries tend to not accept).
     BadArgument,
@@ -78,6 +79,50 @@ pub enum Error {
     /// An unknown error has happened. There are only very few calls where this can happen since no
     /// detailed error codes are available in those cases, and is very unlikely to occur.
     Unknown,
+}
+
+/// Error type for all errors that can be returned by this library.
+///
+/// Carries an [`ErrorKind`] plus, when liblsl reported one, the native
+/// `lsl_last_error()` message captured at the failing call site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    kind: ErrorKind,
+    native: Option<String>,
+}
+
+impl Error {
+    /// Create an error of the given kind, without a native message.
+    pub fn new(kind: ErrorKind) -> Error {
+        Error { kind, native: None }
+    }
+
+    /// Create an error of the given kind, capturing the current native
+    /// `lsl_last_error()` message (see `capture_native`).
+    fn with_native(kind: ErrorKind) -> Error {
+        Error {
+            kind,
+            native: capture_native(),
+        }
+    }
+
+    /// The kind of this error.
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+
+    /// The native liblsl error message captured at the failing call, if any.
+    ///
+    /// Native text comes from liblsl's thread-local `lsl_last_error()`.
+    /// Paths that store there include `resolve_*`, create outlet/inlet,
+    /// `open_stream`, `get_fullinfo`, `time_correction`, `pull_sample_buf`,
+    /// and `push_sample_buftp`. Upstream's `noexcept` push/pull paths and
+    /// several create paths (xml, continuous-resolver creation,
+    /// `set_postprocessing`) store nothing, so `native` is `None` there by
+    /// design (never stale, due to clear-before-call).
+    pub fn native_message(&self) -> Option<&str> {
+        self.native.as_deref()
+    }
 }
 
 /// Result type alias for results with library-specific errors.
@@ -255,12 +300,13 @@ impl StreamInfo {
         source_id: &str,
     ) -> Result<StreamInfo> {
         if stream_name.is_empty() || nominal_srate < 0.0 || channel_count >= 0x80000000 {
-            return Err(Error::BadArgument);
+            return Err(Error::new(ErrorKind::BadArgument));
         }
         let stream_name = ffi::CString::new(stream_name)?;
         let stream_type = ffi::CString::new(stream_type)?;
         let source_id = ffi::CString::new(source_id)?;
         unsafe {
+            clear_native();
             let handle = lsl_create_streaminfo(
                 stream_name.as_ptr(),
                 stream_type.as_ptr(),
@@ -271,7 +317,7 @@ impl StreamInfo {
             );
             match handle.is_null() {
                 false => Ok(StreamInfo { handle: rc::Rc::new(StreamInfoHandle { handle }) }),
-                true => Err(Error::ResourceCreation),
+                true => Err(Error::with_native(ErrorKind::ResourceCreation)),
             }
         }
     }
@@ -454,9 +500,10 @@ impl StreamInfo {
     */
     pub fn to_xml(&self) -> Result<String> {
         unsafe {
+            clear_native();
             let tmpstr = lsl_get_xml(self.handle.handle);
             if tmpstr.is_null() {
-                return Err(Error::Internal);
+                return Err(Error::with_native(ErrorKind::Internal));
             }
             let result = ffi::CStr::from_ptr(tmpstr).to_string_lossy().into_owned();
             lsl_destroy_string(tmpstr);
@@ -485,10 +532,11 @@ impl StreamInfo {
     pub fn from_xml(xml: &str) -> Result<StreamInfo> {
         let xml = ffi::CString::new(xml)?;
         unsafe {
+            clear_native();
             let handle = lsl_streaminfo_from_xml(xml.as_ptr());
             match handle.is_null() {
                 false => Ok(StreamInfo { handle: rc::Rc::new(StreamInfoHandle { handle }) }),
-                true => Err(Error::ResourceCreation),
+                true => Err(Error::with_native(ErrorKind::ResourceCreation)),
             }
         }
     }
@@ -581,9 +629,10 @@ impl StreamOutlet {
         let channel_count = info.channel_count() as usize;
         let nominal_rate = info.nominal_srate();
         if chunk_size < 0 || max_buffered < 0 || channel_count >= 0x80000000 || nominal_rate < 0.0 {
-            return Err(Error::BadArgument);
+            return Err(Error::new(ErrorKind::BadArgument));
         }
         unsafe {
+            clear_native();
             let handle =
                 lsl_create_outlet(info.native_handle(), chunk_size as i32, max_buffered as i32);
             match handle.is_null() {
@@ -592,7 +641,7 @@ impl StreamOutlet {
                     channel_count,
                     nominal_rate,
                 }),
-                true => Err(Error::ResourceCreation),
+                true => Err(Error::with_native(ErrorKind::ResourceCreation)),
             }
         }
     }
@@ -629,17 +678,18 @@ impl StreamOutlet {
     This is what was used to create the stream (and also has the Additional Network Information
     fields assigned).
 
-    In extremely rare cases this may fail with an `Err::ResourceCreation` variant (e.g., due to
+    In extremely rare cases this may fail with an `Err(ErrorKind::ResourceCreation)` variant (e.g., due to
     out of memory).
     */
     pub fn info(&self) -> Result<StreamInfo> {
         unsafe {
+            clear_native();
             let info_handle = lsl_get_info(self.handle);
             match info_handle.is_null() {
                 // the handle already refers to a copy the outlet's info object so this operation
                 // is trivial
                 false => Ok(StreamInfo::from_handle(info_handle)),
-                true => Err(Error::ResourceCreation),
+                true => Err(Error::with_native(ErrorKind::ResourceCreation)),
             }
         }
     }
@@ -678,6 +728,7 @@ impl StreamOutlet {
     ) -> Result<()> {
         self.assert_len(data.len());
         unsafe {
+            clear_native();
             errcode_to_result(func(self.handle, data.as_ptr(), timestamp, pushthrough as i32))?;
         }
         Ok(())
@@ -708,6 +759,7 @@ impl StreamOutlet {
             .map(|x| u32::try_from(x.as_ref().len()).unwrap())
             .collect();
         unsafe {
+            clear_native();
             errcode_to_result(lsl_push_sample_buftp(
                 self.handle,
                 ptrs.as_ptr() as *mut *const std::os::raw::c_char,
@@ -991,6 +1043,7 @@ pub fn resolve_streams(wait_time: f64) -> Result<vec::Vec<StreamInfo>> {
     // the fixed-size buffer is safe since the native function uses it as the max number of results
     let mut buffer = [0 as lsl_streaminfo; 1024];
     unsafe {
+        clear_native();
         let num_resolved = errcode_to_result(lsl_resolve_all(
             buffer.as_mut_ptr(),
             buffer.len() as u32,
@@ -1023,7 +1076,7 @@ Arguments:
 
 Returns a `Vec` of `StreamInfo` objects (excluding their desc field), any of which can subsequently
 be used to open an inlet. The full info can be retrieved from the inlet if needed. In case of a
-timeout, the result is *not* an `Error::Timeout` but instead an shorter or empty result vector.
+timeout, the result is *not* an `ErrorKind::Timeout` but instead an shorter or empty result vector.
 
 **Examples: the `receive_*.rs` examples (found in the crate's github repository) illustrate
 the use of the resolve functions.
@@ -1039,6 +1092,7 @@ pub fn resolve_byprop(
     let prop = ffi::CString::new(prop)?;
     let value = ffi::CString::new(value)?;
     unsafe {
+        clear_native();
         let num_resolved = errcode_to_result(lsl_resolve_byprop(
             buffer.as_mut_ptr(),
             buffer.len() as u32,
@@ -1075,7 +1129,7 @@ Arguments:
 
 Returns a `Vec` of `StreamInfo` objects (excluding their desc field), any of which can subsequently
 be used to open an inlet. The full info can be retrieved from the inlet if needed. In case of a
-timeout, the result is *not* an `Error:Timeout` but instead an shorter or empty result vector.
+timeout, the result is *not* an `ErrorKind::Timeout` but instead an shorter or empty result vector.
 
 **Examples: the `receive_*.rs` examples (found in the crate's github repository) illustrate
 the use of the resolve functions.
@@ -1085,6 +1139,7 @@ pub fn resolve_bypred(pred: &str, minimum: i32, wait_time: f64) -> Result<vec::V
     let mut buffer = [0 as lsl_streaminfo; 1024];
     let pred = ffi::CString::new(pred)?;
     unsafe {
+        clear_native();
         let num_resolved = errcode_to_result(lsl_resolve_bypred(
             buffer.as_mut_ptr(),
             buffer.len() as u32,
@@ -1116,8 +1171,8 @@ use of `StreamInlet`.
 ### Errors
 
 For operations where a timeout is provided, if the operation does not complete in time,
-an `Error::Timeout` will be returned -- except for the `pull_*()` functions, where this is not
-considered an error. Also, for most operations, an `Error::StreamLost` is returned if the stream
+an `ErrorKind::Timeout` will be returned -- except for the `pull_*()` functions, where this is not
+considered an error. Also, for most operations, an `ErrorKind::StreamLost` is returned if the stream
 source has been lost in the meantime (see also `recover` option in the inlet's `new()` constructor).
 */
 #[derive(Debug)]
@@ -1160,9 +1215,10 @@ impl StreamInlet {
     ) -> Result<StreamInlet> {
         let channel_count = info.channel_count() as usize;
         if max_buflen < 0 || max_chunklen < 0 || channel_count >= 0x80000000 {
-            return Err(Error::BadArgument);
+            return Err(Error::new(ErrorKind::BadArgument));
         }
         unsafe {
+            clear_native();
             let handle = lsl_create_inlet(
                 info.native_handle(),
                 max_buflen,
@@ -1174,7 +1230,7 @@ impl StreamInlet {
                     handle,
                     channel_count,
                 }),
-                true => Err(Error::ResourceCreation),
+                true => Err(Error::with_native(ErrorKind::ResourceCreation)),
             }
         }
     }
@@ -1189,11 +1245,12 @@ impl StreamInlet {
     pub fn info(&self, timeout: f64) -> Result<StreamInfo> {
         let mut ec = [0 as i32];
         unsafe {
+            clear_native();
             let handle = lsl_get_fullinfo(self.handle, timeout, ec.as_mut_ptr());
             errcode_to_result(ec[0])?;
             match handle.is_null() {
                 false => Ok(StreamInfo::from_handle(handle)),
-                true => Err(Error::Unknown),
+                true => Err(Error::with_native(ErrorKind::Unknown)),
             }
         }
     }
@@ -1216,6 +1273,7 @@ impl StreamInlet {
     pub fn open_stream(&self, timeout: f64) -> Result<()> {
         let mut ec = [0 as i32];
         unsafe {
+            clear_native();
             lsl_open_stream(self.handle, timeout, ec.as_mut_ptr());
             errcode_to_result(ec[0])?;
         }
@@ -1258,6 +1316,7 @@ impl StreamInlet {
     pub fn time_correction(&self, timeout: f64) -> Result<f64> {
         let mut ec = [0 as i32];
         unsafe {
+            clear_native();
             let result = lsl_time_correction(self.handle, timeout, ec.as_mut_ptr());
             errcode_to_result(ec[0])?;
             Ok(result)
@@ -1285,6 +1344,7 @@ impl StreamInlet {
         let mut ec = [0 as i32];
         let mut retvals = [0.0, 0.0];
         unsafe {
+            clear_native();
             let result = lsl_time_correction_ex(
                 self.handle,
                 retvals[0..].as_mut_ptr(),
@@ -1319,6 +1379,7 @@ impl StreamInlet {
             flags |= opt as u32;
         }
         unsafe {
+            clear_native();
             let ec = lsl_set_postprocessing(self.handle, flags as u32);
             errcode_to_result(ec)?;
             Ok(())
@@ -1388,6 +1449,7 @@ impl StreamInlet {
             buf.resize(self.channel_count, T::from(0));
         }
         unsafe {
+            clear_native();
             let ts = func(
                 self.handle,
                 buf.as_mut_ptr(),
@@ -1443,6 +1505,7 @@ impl StreamInlet {
         let mut ptrs = vec![0 as *mut ::std::os::raw::c_char; self.channel_count];
         let mut lens = vec![0 as u32; self.channel_count];
         unsafe {
+            clear_native();
             let ts = lsl_pull_sample_buf(
                 self.handle,
                 ptrs.as_mut_ptr(),
@@ -1485,6 +1548,7 @@ impl StreamInlet {
         // we're not calling safe_pull_blob_buf here since that would make unnecessary allocations
         // if there was no new data
         unsafe {
+            clear_native();
             let ts = lsl_pull_sample_buf(
                 self.handle,
                 ptrs.as_mut_ptr(),
@@ -1535,7 +1599,7 @@ pub trait Pullable<T> {
     (each value corresponds to one channel, assuming the stream is multi-channel), and `timestamp`
     is the capture time of the sample on the remote side (e.g., remote machine). If no new sample
     was available, the sample vector will be empty and the timestamp will be 0.0 i.e., it will
-    *not* return an `Error::Timeout` since we consider this a normal behavior.
+    *not* return an `ErrorKind::Timeout` since we consider this a normal behavior.
 
     If you want to remap the time stamp to the local machine's clock, you can enable the clock
     synchronization option on the inlet using the `set_postprocessing()` method. Alternatively that
@@ -1558,7 +1622,7 @@ pub trait Pullable<T> {
 
     Returns the capture time of the sample on the remote side (e.g., remote machine). If no new
     sample was available, the returned timestamp will be 0.0, and the buffer will not be written to
-    (although it may be resized as needed) -- i.e., it will *not* return an `Error::Timeout` since
+    (although it may be resized as needed) -- i.e., it will *not* return an `ErrorKind::Timeout` since
     we consider this a normal behavior.
 
     If you want to remap the time stamp to the local machine's clock, you can enable the clock
@@ -2004,13 +2068,14 @@ impl ContinuousResolver {
     */
     pub fn new(forget_after: f64) -> Result<ContinuousResolver> {
         if forget_after <= 0.0 {
-            return Err(Error::BadArgument);
+            return Err(Error::new(ErrorKind::BadArgument));
         }
         unsafe {
+            clear_native();
             let handle = lsl_create_continuous_resolver(forget_after);
             match handle.is_null() {
                 false => Ok(ContinuousResolver { handle }),
-                true => Err(Error::ResourceCreation),
+                true => Err(Error::with_native(ErrorKind::ResourceCreation)),
             }
         }
     }
@@ -2030,16 +2095,17 @@ impl ContinuousResolver {
     */
     pub fn new_with_prop(prop: &str, value: &str, forget_after: f64) -> Result<ContinuousResolver> {
         if forget_after <= 0.0 {
-            return Err(Error::BadArgument);
+            return Err(Error::new(ErrorKind::BadArgument));
         }
         let prop = ffi::CString::new(prop)?;
         let value = ffi::CString::new(value)?;
         unsafe {
+            clear_native();
             let handle =
                 lsl_create_continuous_resolver_byprop(prop.as_ptr(), value.as_ptr(), forget_after);
             match handle.is_null() {
                 false => Ok(ContinuousResolver { handle }),
-                true => Err(Error::ResourceCreation),
+                true => Err(Error::with_native(ErrorKind::ResourceCreation)),
             }
         }
     }
@@ -2059,14 +2125,15 @@ impl ContinuousResolver {
     */
     pub fn new_with_pred(pred: &str, forget_after: f64) -> Result<ContinuousResolver> {
         if forget_after <= 0.0 {
-            return Err(Error::BadArgument);
+            return Err(Error::new(ErrorKind::BadArgument));
         }
         let pred = ffi::CString::new(pred)?;
         unsafe {
+            clear_native();
             let handle = lsl_create_continuous_resolver_bypred(pred.as_ptr(), forget_after);
             match handle.is_null() {
                 false => Ok(ContinuousResolver { handle }),
-                true => Err(Error::ResourceCreation),
+                true => Err(Error::with_native(ErrorKind::ResourceCreation)),
             }
         }
     }
@@ -2082,6 +2149,7 @@ impl ContinuousResolver {
         // results
         let mut buffer = [0 as lsl_streaminfo; 1024];
         unsafe {
+            clear_native();
             let num_resolved = errcode_to_result(lsl_resolver_results(
                 self.handle,
                 buffer.as_mut_ptr(),
@@ -2179,7 +2247,7 @@ impl fmt::Display for ChannelFormat {
 // error type conversion
 impl From<ffi::NulError> for Error {
     fn from(_: ffi::NulError) -> Error {
-        Error::BadArgument
+        Error::new(ErrorKind::BadArgument)
     }
 }
 
@@ -2191,15 +2259,20 @@ impl fmt::Display for Error {
         // stream: `f`. Returns `fmt::Result` which indicates whether the
         // operation succeeded or failed. Note that `write!` uses syntax which
         // is very similar to `println!`.
-        let msg = match self {
-            Error::Timeout => "operation timed out",
-            Error::StreamLost => "stream has been lost",
-            Error::BadArgument => "incorrectly specified argument.",
-            Error::ResourceCreation => "resource creation failed.",
-            Error::Internal => "internal error in native library",
-            Error::Unknown => "unknown error",
+        let msg = match self.kind {
+            ErrorKind::Timeout => "operation timed out",
+            ErrorKind::StreamLost => "stream has been lost",
+            ErrorKind::BadArgument => "incorrectly specified argument.",
+            ErrorKind::ResourceCreation => "resource creation failed.",
+            ErrorKind::Internal => "internal error in native library",
+            ErrorKind::Unknown => "unknown error",
         };
-        write!(f, "{}", msg)
+        match &self.native {
+            Some(native) if !native.trim().is_empty() => {
+                write!(f, "{}: {}", msg, native.trim())
+            }
+            _ => write!(f, "{}", msg),
+        }
     }
 }
 
@@ -2237,14 +2310,126 @@ unsafe fn make_string(s: *const ::std::os::raw::c_char) -> String {
 fn errcode_to_result(ec: i32) -> Result<i32> {
     if ec < 0 {
         #[allow(non_upper_case_globals)]
-        match ec {
-            lsl_error_code_t_lsl_timeout_error => Err(Error::Timeout),
-            lsl_error_code_t_lsl_argument_error => Err(Error::BadArgument),
-            lsl_error_code_t_lsl_lost_error => Err(Error::StreamLost),
-            lsl_error_code_t_lsl_internal_error => Err(Error::Internal),
-            _ => Err(Error::Unknown),
-        }
+        let kind = match ec {
+            lsl_error_code_t_lsl_timeout_error => ErrorKind::Timeout,
+            lsl_error_code_t_lsl_argument_error => ErrorKind::BadArgument,
+            lsl_error_code_t_lsl_lost_error => ErrorKind::StreamLost,
+            lsl_error_code_t_lsl_internal_error => ErrorKind::Internal,
+            _ => ErrorKind::Unknown,
+        };
+        Err(Error::with_native(kind))
     } else {
         Ok(ec)
+    }
+}
+
+// Capture the native liblsl error message for the current thread, if liblsl
+// left one behind. Returns `None` for a null pointer or an empty/whitespace
+// message.
+fn capture_native() -> Option<String> {
+    unsafe {
+        let ptr = lsl_last_error();
+        if ptr.is_null() {
+            return None;
+        }
+        let text = ffi::CStr::from_ptr(ptr).to_string_lossy();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+}
+
+// Clear the native liblsl error buffer for the current thread.
+//
+// `lsl_last_error()` returns a `*const c_char` pointing at a writable
+// `thread_local` buffer inside liblsl (see `common.cpp` in liblsl), so
+// writing a NUL to its first byte empties the message. This is called
+// before FFI invocations whose failures go through `capture_native()`, so a
+// captured message always belongs to the current call -- in particular
+// upstream b10's `pull_sample_noexcept` sets error codes without touching
+// `lsl_last_error`.
+fn clear_native() {
+    unsafe {
+        let ptr = lsl_last_error();
+        if !ptr.is_null() {
+            *(ptr as *mut c_char) = 0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_without_native_is_base_message() {
+        let e = Error::new(ErrorKind::Internal);
+        assert_eq!(e.kind(), ErrorKind::Internal);
+        assert_eq!(e.native_message(), None);
+        assert_eq!(e.to_string(), "internal error in native library");
+    }
+
+    #[test]
+    fn display_includes_native_when_present() {
+        let e = Error {
+            kind: ErrorKind::Internal,
+            native: Some("boom".to_string()),
+        };
+        assert_eq!(e.native_message(), Some("boom"));
+        assert_eq!(e.to_string(), "internal error in native library: boom");
+    }
+
+    #[test]
+    fn display_omits_whitespace_only_native() {
+        let e = Error {
+            kind: ErrorKind::Timeout,
+            native: Some("  \t\n ".to_string()),
+        };
+        assert_eq!(e.to_string(), "operation timed out");
+    }
+
+    #[test]
+    fn nul_error_maps_to_bad_argument_without_native() {
+        let err = ffi::CString::new("a\0b").unwrap_err();
+        let e = Error::from(err);
+        assert_eq!(e.kind(), ErrorKind::BadArgument);
+        assert_eq!(e.native_message(), None);
+    }
+
+    #[test]
+    fn errcode_mapping_captures_cleared_native_as_none() {
+        clear_native();
+        assert_eq!(capture_native(), None);
+        for (ec, kind) in [
+            (-1, ErrorKind::Timeout),
+            (-2, ErrorKind::StreamLost),
+            (-3, ErrorKind::BadArgument),
+            (-4, ErrorKind::Internal),
+            (-99, ErrorKind::Unknown),
+        ] {
+            let e = errcode_to_result(ec).unwrap_err();
+            assert_eq!(e.kind(), kind, "ec={ec}");
+            assert_eq!(e.native_message(), None, "ec={ec}");
+        }
+        assert_eq!(errcode_to_result(0).unwrap(), 0);
+    }
+
+    #[test]
+    fn capture_native_trims_and_clear_native_empties() {
+        if unsafe { lsl_last_error() }.is_null() {
+            // No native buffer to exercise (e.g. an exotic system liblsl).
+            return;
+        }
+        let msg = b"  spaced out  \0";
+        unsafe {
+            let ptr = lsl_last_error() as *mut c_char;
+            std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, ptr, msg.len());
+        }
+        assert_eq!(capture_native().as_deref(), Some("spaced out"));
+        clear_native();
+        assert_eq!(capture_native(), None);
     }
 }

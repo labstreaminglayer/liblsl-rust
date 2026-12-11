@@ -1,5 +1,4 @@
 use std::env;
-use std::path::Path;
 
 fn main() {
     println!("cargo:warning={}", "Building LSL from soruce...");
