@@ -54,9 +54,13 @@ fn build_liblsl() {
     if target.contains("linux") {
         println!("cargo:rustc-link-lib=dylib=stdc++");
     } else if target.contains("windows") {
-        // TODO: this is a shortcoming in the current cmake file, which should be       
-        //       linking in this library (once this is fixed, we should remove this)
-        println!("cargo:rustc-link-lib=dylib=bcrypt");
+        // CMake does not pass a static library's link deps on to cargo: mirror
+        // the WIN32 list in liblsl/cmake/Dependencies.cmake, plus bcrypt.
+        for lib in [
+            "bcrypt", "iphlpapi", "winmm", "mswsock", "ws2_32", "advapi32",
+        ] {
+            println!("cargo:rustc-link-lib=dylib={lib}");
+        }
     } else {
         println!("cargo:rustc-link-lib=dylib=c++");
     }
