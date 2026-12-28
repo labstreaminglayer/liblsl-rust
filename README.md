@@ -89,7 +89,7 @@ This crate currently links against the `liblsl` library statically (dynamic link
 system library, if present, is planned for a future release). To compile the crate (and the native 
 library), you need:
 
-* [CMake](https://cmake.org/download/) 3.12 or higher. If you install that via your system's package 
+* [CMake](https://cmake.org/download/) 3.23 or higher. If you install that via your system's package 
   manager (e.g., `brew install cmake` on MacOS if you have [Homebrew](https://brew.sh/) or 
   `sudo apt-get install cmake` on Ubuntu), this might already pull in the second dependency (the 
   system compiler), so building may already work. 

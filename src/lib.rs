@@ -874,16 +874,16 @@ pub trait ExPushable<T>: HasNominalRate {
         pushthrough: bool,
     ) -> Result<()> {
         assert_eq!(samples.len(), timestamps.len());
+        if samples.is_empty() {
+            return Ok(());
+        }
         let max_k = samples.len() - 1;
         // send all except last sample
         for k in 0..max_k {
             self.push_sample_ex(&samples[k], timestamps[k], false)?;
         }
         // send last sample with given pushthrough flag
-        if !samples.is_empty() {
-            self.push_sample_ex(&samples[max_k], timestamps[max_k], pushthrough)?;
-        }
-        Ok(())
+        self.push_sample_ex(&samples[max_k], timestamps[max_k], pushthrough)
     }
 }
 
@@ -901,7 +901,7 @@ impl ExPushable<vec::Vec<f64>> for StreamOutlet {
 
 impl ExPushable<vec::Vec<i8>> for StreamOutlet {
     fn push_sample_ex(&self, data: &vec::Vec<i8>, timestamp: f64, pushthrough: bool) -> Result<()> {
-        self.safe_push_numeric(lsl_push_sample_ctp, data, timestamp, pushthrough)
+        self.safe_push_numeric(push_sample_i8, data, timestamp, pushthrough)
     }
 }
 
@@ -917,7 +917,6 @@ impl ExPushable<vec::Vec<i32>> for StreamOutlet {
     }
 }
 
-#[cfg(not(windows))] // TODO: once we upgrade to liblsl 1.14, we can drop this platform restriction
 impl ExPushable<vec::Vec<i64>> for StreamOutlet {
     fn push_sample_ex(&self, data: &vec::Vec<i64>, timestamp: f64, pushthrough: bool) -> Result<()> {
         self.safe_push_numeric(lsl_push_sample_ltp, data, timestamp, pushthrough)
@@ -1614,7 +1613,6 @@ impl Pullable<f64> for StreamInlet {
     }
 }
 
-#[cfg(not(windows))] // TODO: once we upgrade to liblsl 1.14, we can drop this platform restriction
 impl Pullable<i64> for StreamInlet {
     fn pull_sample(&self, timeout: f64) -> Result<(vec::Vec<i64>, f64)> {
         self.safe_pull_numeric(lsl_pull_sample_l, timeout)
@@ -1647,11 +1645,11 @@ impl Pullable<i16> for StreamInlet {
 
 impl Pullable<i8> for StreamInlet {
     fn pull_sample(&self, timeout: f64) -> Result<(vec::Vec<i8>, f64)> {
-        self.safe_pull_numeric(lsl_pull_sample_c, timeout)
+        self.safe_pull_numeric(pull_sample_i8, timeout)
     }
 
     fn pull_sample_buf(&self, buf: &mut vec::Vec<i8>, timeout: f64) -> Result<f64> {
-        self.safe_pull_numeric_buf(lsl_pull_sample_c, buf, timeout)
+        self.safe_pull_numeric_buf(pull_sample_i8, buf, timeout)
     }
 }
 
@@ -2125,6 +2123,34 @@ type NativePushFunction<T> = unsafe extern "C" fn(lsl_outlet, *const T, f64, i32
 
 // internal signature of one of the lsl_pull_sample_* functions
 type NativePullFunction<T> = unsafe extern "C" fn(lsl_inlet, *mut T, i32, f64, *mut i32) -> f64;
+
+// The 8-bit functions take a C `char`, which is unsigned on some platforms (e.g., Linux on ARM), so
+// these adapt them to the `i8` that this crate exposes everywhere.
+unsafe extern "C" fn push_sample_i8(
+    outlet: lsl_outlet,
+    data: *const i8,
+    timestamp: f64,
+    pushthrough: i32,
+) -> i32 {
+    lsl_push_sample_ctp(outlet, data.cast(), timestamp, pushthrough)
+}
+
+unsafe extern "C" fn pull_sample_i8(
+    inlet: lsl_inlet,
+    buffer: *mut i8,
+    buffer_elements: i32,
+    timeout: f64,
+    ec: *mut i32,
+) -> f64 {
+    lsl_pull_sample_c(inlet, buffer.cast(), buffer_elements, timeout, ec)
+}
+
+// SAFETY: each of these exclusively owns its native object, and liblsl does not tie the objects to
+// the thread that created them. `StreamInfo` is deliberately not `Send`: it shares its native
+// handle with the `XMLElement`s obtained from it, which could then be used from another thread.
+unsafe impl Send for StreamOutlet {}
+unsafe impl Send for StreamInlet {}
+unsafe impl Send for ContinuousResolver {}
 
 // helper functions for interop with native data types in the lsl_sys module
 impl ChannelFormat {

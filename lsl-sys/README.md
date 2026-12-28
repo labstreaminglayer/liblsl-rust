@@ -31,9 +31,11 @@ echo "/* $(cat liblsl/LICENSE) */" > src/generated.rs
 
 # (append bindings to file)
 bindgen liblsl/include/lsl_c.h \
-    --whitelist-function "^lsl_.*" \
-    --whitelist-var "^lsl_.*" \
-    --whitelist-type "^lsl_.*" \
+    --allowlist-function "^lsl_.*" \
+    --allowlist-var "^lsl_.*" \
+    --allowlist-type "^lsl_.*" \
+    --no-layout-tests \
+    --rust-target 1.70 \
     >> src/generated.rs
 
 ```
